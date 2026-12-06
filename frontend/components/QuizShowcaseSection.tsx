@@ -49,12 +49,15 @@ const QuizShowcaseSectionComponent: React.FC<QuizShowcaseSectionProps> = ({
     };
   }, [quizzes]);
 
-  // If ongoing is 0 but upcoming has quizzes, default to upcoming on initial load
+  // If ongoing is 0 but upcoming has quizzes, default to upcoming on initial load;
+  // if an upcoming quiz transitions to ongoing, switch back to ongoing automatically.
   React.useEffect(() => {
     if (!hasUserChangedTab && quizzes.length > 0) {
-      if (counts.Ongoing === 0 && counts.Upcoming > 0) {
+      if (counts.Ongoing > 0) {
+        setActiveTab('Ongoing');
+      } else if (counts.Upcoming > 0) {
         setActiveTab('Upcoming');
-      } else if (counts.Ongoing === 0 && counts.Upcoming === 0 && counts.Past > 0) {
+      } else if (counts.Past > 0) {
         setActiveTab('Past');
       }
     }

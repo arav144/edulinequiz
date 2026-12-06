@@ -246,7 +246,7 @@ export async function apiGetClasses() {
 // 2. Start Quiz: Retrieve Questions & Instructions (Secured by Student Auth)
 export async function apiStartQuiz(quizId: string, studentIdentifier?: string) {
   const qs = studentIdentifier ? `?studentIdentifier=${encodeURIComponent(studentIdentifier)}` : '';
-  return apiRequest(`/api/quizzes/${quizId}/start${qs}`);
+  return apiRequest(`/api/quizzes/${quizId}/start${qs}`, { cache: 'no-store' });
 }
 
 // 3. Submit Quiz Attempt for Server-side Grading

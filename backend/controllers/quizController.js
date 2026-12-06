@@ -9,6 +9,37 @@ const jwt = require('jsonwebtoken');
 
 const JWT_SECRET = process.env.JWT_SECRET;
 
+// Compute live scheduleStatus from startDate / endDate so quizzes open immediately at startDate
+function computeDynamicScheduleStatus(quiz, now = new Date()) {
+  const sDateObj = quiz?.startDate ? new Date(quiz.startDate) : null;
+  const eDateObj = quiz?.endDate ? new Date(quiz.endDate) : null;
+
+  if (quiz?.status === 'Closed' || (eDateObj && !isNaN(eDateObj.getTime()) && eDateObj < now)) {
+    return 'Past';
+  }
+  if (sDateObj && !isNaN(sDateObj.getTime())) {
+    return sDateObj > now ? 'Upcoming' : 'Ongoing';
+  }
+  return quiz?.scheduleStatus || 'Ongoing';
+}
+
+// Compute Cache-Control max-age (seconds) so cached guest responses expire before next start/end boundary
+function computePortalCacheMaxAge(quizzes, now = new Date(), capSeconds = 60) {
+  let maxAge = capSeconds;
+  const nowMs = now.getTime();
+  for (const q of quizzes || []) {
+    if (q.startDate) {
+      const diffSec = Math.floor((new Date(q.startDate).getTime() - nowMs) / 1000);
+      if (diffSec >= 0 && diffSec < maxAge) maxAge = diffSec;
+    }
+    if (q.endDate) {
+      const diffSec = Math.floor((new Date(q.endDate).getTime() - nowMs) / 1000);
+      if (diffSec >= 0 && diffSec < maxAge) maxAge = diffSec;
+    }
+  }
+  return Math.max(0, maxAge);
+}
+
 // Helper to generate unique certificate ID instantly without DB count: EDU-YYYY-NNNNNN
 const generateCertificateId = () => {
   const year = new Date().getFullYear();
@@ -67,8 +98,26 @@ const getAvailableQuizzes = async (req, res, next) => {
       const cachedData = cacheService.get(cacheKey);
 
       if (cachedData) {
-        res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=120');
-        return res.status(200).json(cachedData);
+        const now = new Date();
+        const refreshedQuizzes = (cachedData.quizzes || []).map((quiz) => {
+          const dynamicScheduleStatus = computeDynamicScheduleStatus(quiz, now);
+          const isPlayable = (quiz.status === 'Published') && (dynamicScheduleStatus === 'Ongoing');
+          return {
+            ...quiz,
+            scheduleStatus: dynamicScheduleStatus,
+            isPlayable,
+          };
+        });
+        const maxAge = computePortalCacheMaxAge(refreshedQuizzes, now, 60);
+        res.setHeader(
+          'Cache-Control',
+          maxAge > 0 ? `public, max-age=${maxAge}, stale-while-revalidate=${Math.min(120, maxAge)}` : 'no-cache, no-store, must-revalidate'
+        );
+        return res.status(200).json({
+          ...cachedData,
+          quizzes: refreshedQuizzes,
+          data: refreshedQuizzes,
+        });
       }
 
       const quizzes = await Quiz.find({
@@ -107,17 +156,7 @@ const getAvailableQuizzes = async (req, res, next) => {
 
       const now = new Date();
       const processed = quizzes.map((quiz) => {
-        const sDateObj = quiz.startDate ? new Date(quiz.startDate) : null;
-        const eDateObj = quiz.endDate ? new Date(quiz.endDate) : null;
-        let dynamicScheduleStatus = quiz.scheduleStatus || 'Ongoing';
-
-        if (quiz.status === 'Closed' || (eDateObj && eDateObj < now)) {
-          dynamicScheduleStatus = 'Past';
-        } else if (sDateObj && sDateObj > now) {
-          dynamicScheduleStatus = 'Upcoming';
-        } else {
-          dynamicScheduleStatus = 'Ongoing';
-        }
+        const dynamicScheduleStatus = computeDynamicScheduleStatus(quiz, now);
 
         let resolvedClasses = quiz.classes?.length ? quiz.classes : [quiz.targetClass || 'All Classes'];
         let resolvedTargetClass = quiz.targetClass || (quiz.classes && quiz.classes[0]) || 'All Classes';
@@ -175,8 +214,13 @@ const getAvailableQuizzes = async (req, res, next) => {
         data: processed,
       };
 
-      cacheService.set(cacheKey, payload, 60);
-      res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=120');
+      const portalMaxAge = computePortalCacheMaxAge(processed, now, 60);
+      if (portalMaxAge > 0) {
+        cacheService.set(cacheKey, payload, portalMaxAge);
+        res.setHeader('Cache-Control', `public, max-age=${portalMaxAge}, stale-while-revalidate=${Math.min(120, portalMaxAge)}`);
+      } else {
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      }
       return res.status(200).json(payload);
     }
 
@@ -252,17 +296,7 @@ const getAvailableQuizzes = async (req, res, next) => {
       const qIdStr = quiz._id.toString();
       const existing = attemptMap.get(qIdStr);
 
-      const sDateObj = quiz.startDate ? new Date(quiz.startDate) : null;
-      const eDateObj = quiz.endDate ? new Date(quiz.endDate) : null;
-      let dynamicScheduleStatus = quiz.scheduleStatus || 'Ongoing';
-
-      if (quiz.status === 'Closed' || (eDateObj && eDateObj < now)) {
-        dynamicScheduleStatus = 'Past';
-      } else if (sDateObj && sDateObj > now) {
-        dynamicScheduleStatus = 'Upcoming';
-      } else {
-        dynamicScheduleStatus = 'Ongoing';
-      }
+      const dynamicScheduleStatus = computeDynamicScheduleStatus(quiz, now);
 
       let resolvedClasses = quiz.classes?.length ? quiz.classes : [quiz.targetClass || studentClass || 'All Classes'];
       let resolvedTargetClass = quiz.targetClass || (quiz.classes && quiz.classes[0]) || (studentClass || 'All Classes');
@@ -409,39 +443,48 @@ const startQuiz = async (req, res, next) => {
     const studentClass = (student.class || student.className || '').trim();
     const classNum = studentClass.replace(/\D/g, '');
 
-    const targetQuiz = await cacheService.getOrSet(
-      `quiz_meta_${quizId}_${studentClass}`,
-      async () => {
-        const quiz = await Quiz.findById(quizId).populate('subjectId', 'name').lean();
-        if (!quiz) return null;
+    const fetchTargetQuizFresh = async () => {
+      const quiz = await Quiz.findById(quizId).populate('subjectId', 'name').lean();
+      if (!quiz) return null;
 
-        if (quiz.scheduleBatchId) {
-          const classSpecificQuiz = await Quiz.findOne({
-            scheduleBatchId: quiz.scheduleBatchId,
-            status: 'Published',
-            $or: [
-              { targetClass: studentClass },
-              ...(classNum
-                ? [
-                    { targetClass: `Class ${classNum}` },
-                    { targetClass: classNum },
-                    { classes: `Class ${classNum}` },
-                    { classes: classNum },
-                    { name: { $regex: `(कक्षा|Class)\\s*${classNum}`, $options: 'i' } },
-                  ]
-                : []),
-              { classes: studentClass },
-            ],
-          }).populate('subjectId', 'name').lean();
-          if (classSpecificQuiz) return classSpecificQuiz;
-        }
-        return quiz;
-      },
-      300
-    );
+      if (quiz.scheduleBatchId) {
+        const classSpecificQuiz = await Quiz.findOne({
+          scheduleBatchId: quiz.scheduleBatchId,
+          status: 'Published',
+          $or: [
+            { targetClass: studentClass },
+            ...(classNum
+              ? [
+                  { targetClass: `Class ${classNum}` },
+                  { targetClass: classNum },
+                  { classes: `Class ${classNum}` },
+                  { classes: classNum },
+                  { name: { $regex: `(कक्षा|Class)\\s*${classNum}`, $options: 'i' } },
+                ]
+              : []),
+            { classes: studentClass },
+          ],
+        }).populate('subjectId', 'name').lean();
+        if (classSpecificQuiz) return classSpecificQuiz;
+      }
+      return quiz;
+    };
+
+    const metaCacheKey = `quiz_meta_${quizId}_${studentClass}`;
+    let targetQuiz = await cacheService.getOrSet(metaCacheKey, fetchTargetQuizFresh, 300);
 
     if (!targetQuiz) {
       return res.status(404).json({ success: false, message: 'Quiz not found.' });
+    }
+
+    // If cached metadata appears closed/upcoming, re-verify fresh DB state once so admin schedule edits apply immediately
+    const now = new Date();
+    if (targetQuiz.status !== 'Published' || computeDynamicScheduleStatus(targetQuiz, now) !== 'Ongoing') {
+      const freshQuiz = await fetchTargetQuizFresh();
+      if (freshQuiz) {
+        targetQuiz = freshQuiz;
+        cacheService.set(metaCacheKey, freshQuiz, 300);
+      }
     }
 
     // Must be published
@@ -452,13 +495,18 @@ const startQuiz = async (req, res, next) => {
       });
     }
 
-    // Check future schedule
-    const now = new Date();
-    const sDateObj = targetQuiz.startDate ? new Date(targetQuiz.startDate) : null;
-    if (targetQuiz.scheduleStatus === 'Upcoming' || (sDateObj && sDateObj > now)) {
+    // Check dynamic schedule (never rely on stale stored scheduleStatus when startDate/endDate is set)
+    const dynamicStatus = computeDynamicScheduleStatus(targetQuiz, now);
+    if (dynamicStatus === 'Upcoming') {
       return res.status(403).json({
         success: false,
         message: 'This quiz is scheduled for a future date and is not yet open.',
+      });
+    }
+    if (dynamicStatus === 'Past') {
+      return res.status(403).json({
+        success: false,
+        message: 'This quiz has ended and is no longer open.',
       });
     }
 

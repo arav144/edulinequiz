@@ -5,6 +5,13 @@ const Student = require('../models/Student');
 const Subject = require('../models/Subject');
 const cacheService = require('../services/cacheService');
 
+function invalidateQuizCaches() {
+  cacheService.del('public_portal_quizzes');
+  cacheService.delByPrefix('quiz_meta_');
+  cacheService.delByPrefix('quiz_sanitized_questions_');
+  cacheService.delByPrefix('quiz_answers_');
+}
+
 
 // Helper: Start of today in UTC
 const getStartOfToday = () => {
@@ -292,6 +299,7 @@ const createQuiz = async (req, res, next) => {
 
     const populatedQuiz = await Quiz.findById(quiz._id).populate('subjectId', 'name').lean();
     const savedQuestions = await Question.find({ quizId: quiz._id }).sort({ createdAt: 1 }).lean();
+    invalidateQuizCaches();
 
     res.status(201).json({
       success: true,
@@ -430,6 +438,7 @@ const updateQuiz = async (req, res, next) => {
 
     const populatedQuiz = await Quiz.findById(quiz._id).populate('subjectId', 'name').lean();
     const updatedQuestions = await Question.find({ quizId: quiz._id }).sort({ createdAt: 1 }).lean();
+    invalidateQuizCaches();
 
     res.status(200).json({
       success: true,
@@ -459,6 +468,7 @@ const deleteQuiz = async (req, res, next) => {
 
     await Question.deleteMany({ quizId: id });
     await Attempt.deleteMany({ quizId: id });
+    invalidateQuizCaches();
 
     res.status(200).json({
       success: true,
@@ -518,6 +528,7 @@ const updateQuizSchedule = async (req, res, next) => {
     }
 
     await quiz.save();
+    invalidateQuizCaches();
 
     res.status(200).json({
       success: true,
@@ -666,6 +677,7 @@ const updateBatchQuizSchedule = async (req, res, next) => {
 
       await quiz.save();
     }
+    invalidateQuizCaches();
 
     res.status(200).json({
       success: true,
@@ -784,6 +796,8 @@ const removeScheduledBatch = async (req, res, next) => {
       );
     }
 
+    invalidateQuizCaches();
+
     res.status(200).json({
       success: true,
       message: 'Batch schedule successfully removed / unpublished!',
@@ -874,6 +888,7 @@ const addQuestion = async (req, res, next) => {
     });
 
     const currentTotal = await Question.countDocuments({ quizId: quiz._id });
+    invalidateQuizCaches();
 
     res.status(201).json({
       success: true,
@@ -920,6 +935,7 @@ const updateQuestion = async (req, res, next) => {
     if (audioPublicId !== undefined) q.audioPublicId = audioPublicId;
 
     await q.save();
+    invalidateQuizCaches();
 
     res.status(200).json({
       success: true,
@@ -941,6 +957,7 @@ const deleteQuestion = async (req, res, next) => {
     if (!q) {
       return res.status(404).json({ success: false, message: 'Question not found.' });
     }
+    invalidateQuizCaches();
 
     res.status(200).json({
       success: true,

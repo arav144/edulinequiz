@@ -59,43 +59,83 @@ const STATUS_CONFIG: Record<string, { label: string; dot: boolean; className: st
 };
 
 const QuizCardComponent: React.FC<QuizCardProps> = ({ quiz, selectedClassName, onStartQuiz, onQuizOpened }) => {
-  const scheduleStatus = quiz.scheduleStatus || 'Ongoing';
-  const statusCfg = STATUS_CONFIG[scheduleStatus] || STATUS_CONFIG.Ongoing;
-
-  // Local live countdown for Upcoming quizzes (0 network polling)
   const startMs = React.useMemo(() => {
-    if (scheduleStatus !== 'Upcoming' || !quiz.startDate) return null;
+    if (!quiz.startDate) return null;
     const t = safeDate(quiz.startDate).getTime();
     return isNaN(t) ? null : t;
-  }, [scheduleStatus, quiz.startDate]);
+  }, [quiz.startDate]);
 
-  const [remainingSec, setRemainingSec] = React.useState<number | null>(() => {
-    if (!startMs) return null;
-    return Math.max(0, Math.floor((startMs - Date.now()) / 1000));
-  });
+  const endMs = React.useMemo(() => {
+    if (!quiz.endDate) return null;
+    const t = safeDate(quiz.endDate).getTime();
+    return isNaN(t) ? null : t;
+  }, [quiz.endDate]);
 
+  const [nowMs, setNowMs] = React.useState<number>(() => Date.now());
   const hasFiredOpenRef = React.useRef(false);
 
-  React.useEffect(() => {
-    if (!startMs) return;
+  const scheduleStatus = React.useMemo(() => {
+    if (quiz.status === 'Closed' || (endMs !== null && nowMs > endMs)) {
+      return 'Past';
+    }
+    if (startMs !== null) {
+      return nowMs < startMs ? 'Upcoming' : 'Ongoing';
+    }
+    return quiz.scheduleStatus || 'Ongoing';
+  }, [quiz.status, quiz.scheduleStatus, startMs, endMs, nowMs]);
 
-    const timer = setInterval(() => {
-      const diffSec = Math.floor((startMs - Date.now()) / 1000);
-      if (diffSec <= 0) {
-        setRemainingSec(0);
-        clearInterval(timer);
+  const statusCfg = STATUS_CONFIG[scheduleStatus] || STATUS_CONFIG.Ongoing;
+
+  const remainingSec = React.useMemo(() => {
+    if (scheduleStatus !== 'Upcoming' || startMs === null) return null;
+    return Math.max(0, Math.ceil((startMs - nowMs) / 1000));
+  }, [scheduleStatus, startMs, nowMs]);
+
+  React.useEffect(() => {
+    hasFiredOpenRef.current = false;
+    setNowMs(Date.now());
+  }, [startMs, endMs, quiz.scheduleStatus]);
+
+  React.useEffect(() => {
+    if (scheduleStatus !== 'Upcoming' || startMs === null) return;
+
+    let retryTimeout: ReturnType<typeof setTimeout> | null = null;
+    const tick = () => {
+      const currentNow = Date.now();
+      setNowMs(currentNow);
+      if (currentNow >= startMs) {
         if (!hasFiredOpenRef.current) {
           hasFiredOpenRef.current = true;
-          // Trigger exactly ONE single fetch when quiz start time arrives
-          if (onQuizOpened) onQuizOpened();
+          if (onQuizOpened) {
+            onQuizOpened();
+            // Safety retry after 1.5s in case client clock is slightly ahead of server clock
+            retryTimeout = setTimeout(() => {
+              onQuizOpened();
+            }, 1500);
+          }
         }
-      } else {
-        setRemainingSec(diffSec);
+        return true;
+      }
+      return false;
+    };
+
+    if (tick()) {
+      return () => {
+        if (retryTimeout) clearTimeout(retryTimeout);
+      };
+    }
+
+    const timer = setInterval(() => {
+      if (tick()) {
+        clearInterval(timer);
       }
     }, 1000);
 
-    return () => clearInterval(timer);
-  }, [startMs, onQuizOpened]);
+    return () => {
+      clearInterval(timer);
+      if (retryTimeout) clearTimeout(retryTimeout);
+    };
+  }, [scheduleStatus, startMs, onQuizOpened]);
 
   const countdownDisplay = React.useMemo(() => {
     if (remainingSec === null || remainingSec <= 0) return null;
@@ -179,7 +219,7 @@ const QuizCardComponent: React.FC<QuizCardProps> = ({ quiz, selectedClassName, o
   const startDate = fmtDate(quiz.startDate);
   const endDate = fmtDate(quiz.endDate);
 
-  const isPlayable = quiz.isPlayable && (scheduleStatus === 'Ongoing');
+  const isPlayable = (quiz.status !== 'Closed') && (scheduleStatus === 'Ongoing') && (quiz.isPlayable !== false || startMs !== null);
   const isAttempted = quiz.isAttempted;
 
   return (
