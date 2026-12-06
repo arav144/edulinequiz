@@ -8,7 +8,7 @@ const Student = require('../models/Student');
 const Subject = require('../models/Subject');
 
 // Pre-cache certificate frame buffer in memory to eliminate repeated disk I/O on 500+ bursts
-const framePath = path.join(__dirname, '../assets/certificate_framepdf.jpg');
+const framePath = path.join(__dirname, '../assets/Human Rights Day Achievement Certificate.png');
 let cachedFrameBuffer = null;
 try {
   if (fs.existsSync(framePath)) {
@@ -271,7 +271,7 @@ const downloadResultPdf = async (req, res, next) => {
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
-// 3. CERTIFICATE PDF (Strictly follows certificate_framepdf.jpg alignment)
+// 3. CERTIFICATE PDF (Strictly follows Human Rights Day Achievement Certificate.png alignment)
 // ─────────────────────────────────────────────────────────────────────────────
 const downloadCertificatePdf = async (req, res, next) => {
   try {

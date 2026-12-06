@@ -88,7 +88,7 @@ export const CertificateView: React.FC<CertificateViewProps> = ({
     await new Promise<void>((resolve, reject) => {
       bgImg.onload = () => resolve();
       bgImg.onerror = () => reject(new Error('Failed to load certificate template image'));
-      bgImg.src = '/img/certificate_framepdf.jpg';
+      bgImg.src = '/img/Human%20Rights%20Day%20Achievement%20Certificate.png';
     });
 
     const W = bgImg.naturalWidth || 2560;
@@ -333,7 +333,7 @@ export const CertificateView: React.FC<CertificateViewProps> = ({
         id="printableCertificate"
         className="relative mx-auto w-full max-w-4xl rounded-2xl shadow-2xl overflow-hidden border border-amber-300/40 select-none bg-white"
       >
-        <div className="relative w-full aspect-[2560/1846] bg-slate-50 flex items-center justify-center">
+        <div className="relative w-full aspect-[1478/1064] bg-slate-50 flex items-center justify-center">
           {!canvasReady && (
             <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-slate-50/90 z-10">
               <Loader2 className="w-8 h-8 text-[#2d7995] animate-spin" />
